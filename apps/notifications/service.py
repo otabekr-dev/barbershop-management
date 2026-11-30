@@ -1,15 +1,14 @@
 import secrets
 import hashlib
-from datetime import timedelta
-import aiohttp
+import requests
+import logging
 
+from datetime import timedelta
 from django.utils import timezone
-from asgiref.sync import sync_to_async
 from django.contrib.auth import get_user_model
-from django.db import transaction
-from rest_framework.exceptions import PermissionDenied, ValidationError
+from django.db import transaction, models
 from decouple import config
-from django.utils import timezone
+from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from .models import TelegramLinkToken, Notification
 
@@ -17,6 +16,14 @@ User = get_user_model()
 
 TELEGRAM_BOT_USERNAME = config('TELEGRAM_BOT_USERNAME')
 TELEGRAM_BOT_SECRET = config('TELEGRAM_BOT_SECRET')
+BOT_API_URL = config('BOT_API_URL')
+
+logger = logging.getLogger(__name__)
+
+class SendResult(models.TextChoices):
+    OK = 'OK', 'Ok'
+    RETRY = 'RETRY', 'Retry'
+    FAIL = 'FAIL', 'Fail'
 
 @transaction.atomic
 def create_telegram_link_token(user):
@@ -161,76 +168,34 @@ def build_booking_message(booking):
 
     return message
 
-async def send_notification(notification):
+def send_notification(notification):
+    if notification.booking is None:
+        logger.warning('Notification %s: booking yo\'q', notification.pk)
+        return SendResult.FAIL
+
     telegram_id = notification.recipient.telegram_id
-
     if not telegram_id:
-        notification.status = Notification.Status.FAILED
-
-        await sync_to_async(notification.save)(
-            update_fields=['status']
-        )
-        return False
+        return SendResult.FAIL
 
     message = build_booking_message(notification.booking)
-
-    payload = {
-        'telegram_id': telegram_id,
-        'message': message
-    }
-
-    headers = {
-        'X-BOT-SECRET': TELEGRAM_BOT_SECRET
-    }
+    secret = TELEGRAM_BOT_SECRET
 
     try:
-        timeout = aiohttp.ClientTimeout(total=10)
-
-        async with aiohttp.ClientSession(timeout=timeout) as session:
-            async with session.post(
-                'http://127.0.0.1:8080/notifications/send/',
-                headers=headers,
-                json=payload
-            ) as response:
-
-                data = await response.json()
-
-                notification.attempts += 1
-
-                if response.status == 200 and data.get('ok'):
-                    notification.status = Notification.Status.SENT
-                    notification.sent_at = timezone.now()
-
-                    await sync_to_async(notification.save)(
-                        update_fields=[
-                            'status',
-                            'sent_at',
-                            'attempts'
-                        ]
-                    )
-
-                    return True
-
-                notification.status = Notification.Status.FAILED
-
-                await sync_to_async(notification.save)(
-                    update_fields=[
-                        'status',
-                        'attempts'
-                    ]
-                )
-
-                return False
-
-    except (aiohttp.ClientError, TimeoutError, ValueError):
-        notification.status = Notification.Status.FAILED
-        notification.attempts += 1
-
-        await sync_to_async(notification.save)(
-            update_fields=[
-                'status',
-                'attempts'
-            ]
+        response = requests.post(
+            BOT_API_URL,
+            json={"telegram_id":telegram_id, "message":message},
+            headers={'X-BOT-SECRET':secret},
+            timeout=60
         )
+    except requests.RequestException:
+        return SendResult.RETRY
 
-        return False
+    if response.status_code == 200:
+        return SendResult.OK
+
+    if response.status_code in (400, 401, 403):
+        if response.status_code == 401:
+            logger.error('Bot secret kaliti mos kelmayabdi')
+        return SendResult.FAIL
+
+    return SendResult.RETRY

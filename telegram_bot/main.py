@@ -1,4 +1,5 @@
 import asyncio
+import logging
 from aiogram import Bot, Dispatcher
 from decouple import config
 from aiohttp import web
@@ -30,6 +31,7 @@ async def run_api(bot):
         await runner.cleanup()
 
 async def main():
+    logging.basicConfig(level=logging.INFO)
     bot = Bot(BOT_TOKEN)
     dispatcher = Dispatcher()
 
