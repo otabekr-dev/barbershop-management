@@ -123,20 +123,20 @@ def verify_telegram_link_token(raw_token, telegram_id):
 
     return user
 
-def create_notification(booking):
-    recipient = booking.barber.user
-
+def create_notification(booking, notification_type, recipient):
     notification = Notification.objects.create(
         recipient=recipient,
         booking=booking,
-        notification_type=Notification.NotificationType.BOOKING_CREATED,
+        notification_type=notification_type,
         scheduled_for=timezone.now()
     )
 
     return notification
 
 
-def build_booking_message(booking):
+def build_booking_message(notification):
+    booking = notification.booking
+
     if booking.customer:
         customer = booking.customer.first_name
         phone_number = booking.customer.phone_number
@@ -144,27 +144,37 @@ def build_booking_message(booking):
         customer = booking.guest_name
         phone_number = booking.guest_phone
 
+
     service = booking.service.name
+    time = timezone.localtime(booking.start_at).strftime('%Y-%m-%d %H-%M')
 
-    time = timezone.localtime(booking.start_at).strftime('%Y-%m-%d %H:%M')
-
-    note = booking.note
-
-    if note:
+    if notification.notification_type == Notification.NotificationType.BOOKING_CREATED:
         message = (
-            f'Mijoz: {customer}\n'
-            f'Telefon: {phone_number}\n'
-            f'Xizmat: {service}\n'
-            f'Vaqt: {time}\n'
-            f'Izoh: {note}'
+            '🆕Yangi bron\n'
+            f'Mijoz:{customer}\n'
+            f'Telefon:{phone_number}\n'
+            f'Xizmat:{service}\n'
+            f'Vaqt:{time}'
+        )
+    elif notification.notification_type == Notification.NotificationType.BOOKING_CANCELLED:
+        message = (
+            '❌Bron bekor qilindi!\n'
+            f'Mijoz:{customer}\n'
+            f'Telefon:{phone_number}\n'
+            f'Xizmat:{service}\n'
+            f'Vaqt:{time}\n'
+            f'Sabab:{booking.cancelled_reason or "Ko'rsatilmagan"}'
         )
     else:
         message = (
-            f'Mijoz: {customer}\n'
-            f'Telefon: {phone_number}\n'
-            f'Xizmat: {service}\n'
-            f'Vaqt: {time}'
+            f'Mijoz:{customer}\n'
+            f'Telefon:{phone_number}\n'
+            f'Xizmat:{service}\n'
+            f'Vaqt:{time}'
         )
+
+    if booking.note:
+        message += f'\nIzoh:{booking.note}'
 
     return message
 
@@ -177,7 +187,7 @@ def send_notification(notification):
     if not telegram_id:
         return SendResult.FAIL
 
-    message = build_booking_message(notification.booking)
+    message = build_booking_message(notification)
     secret = TELEGRAM_BOT_SECRET
 
     try:

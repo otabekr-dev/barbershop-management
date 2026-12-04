@@ -5,12 +5,11 @@ from django.utils import timezone
 from .models import Booking
 from apps.service.models import Service
 from apps.barbers.models import BarberService
-from .service import create_booking
+from .service import create_booking, change_booking_status, cancel_booking
 
 User = get_user_model()
 
 ALLOWED_TRANSITIONS = {
-    Booking.StatusChoice.PENDING: [Booking.StatusChoice.CONFIRMED],
     Booking.StatusChoice.CONFIRMED : [
         Booking.StatusChoice.COMPLETED,
         Booking.StatusChoice.NO_SHOW
@@ -126,68 +125,24 @@ class BookingCreateSerializer(serializers.ModelSerializer):
 
 class BookingStatusSerializer(serializers.Serializer):
     status = serializers.ChoiceField(
-        choices=[   
-            (Booking.StatusChoice.CONFIRMED, 'Tasdiqlandi'),
+        choices=[
             (Booking.StatusChoice.COMPLETED, 'Bajarildi'),
             (Booking.StatusChoice.NO_SHOW, 'Kelmadi'),
         ]
     )
 
-    def validate_status(self, value):
-
-        current = self.instance.status
-        allowed = ALLOWED_TRANSITIONS.get(current, [])
-
-        if value not in allowed:
-            raise serializers.ValidationError(
-                f'{current} holatdan {value}ga o\'tib bo\'lmaydi'
-            )
-
-        finished = [
-            Booking.StatusChoice.COMPLETED,
-            Booking.StatusChoice.NO_SHOW,
-        ]
-
-        if value in finished and self.instance.start_at > timezone.now():
-            raise serializers.ValidationError('Booking vaqti kelmagunicha bu holatni belgilab bo\'lmaydi')
-
-        return value
-
     def update(self, instance, validated_data):
-        instance.status = validated_data['status']
-
-        instance.save(update_fields=['status', 'updated_at'])
-        return instance 
+        return change_booking_status(
+            booking_id=instance.pk,
+            new_status=validated_data['status']
+        )
 
 class BookingCancelSerializer(serializers.Serializer):
     cancelled_reason = serializers.CharField(required=False, allow_blank=True, default='')
 
-    def validate(self, attrs):
-        booking = self.instance
-
-        cancellable = [
-            Booking.StatusChoice.PENDING,
-            Booking.StatusChoice.CONFIRMED
-        ]
-
-        if booking.status not in cancellable:
-            raise serializers.ValidationError('Bu bookingni bekor qilib bo\'lmaydi')
-
-        if booking.start_at <= timezone.now():
-            raise serializers.ValidationError(
-                'Vaqti o\'tib ketgan bookingni bekor qilib bo\'lmaydi'
-            ) 
-
-        return attrs
-
-
     def update(self, instance, validated_data):
-        instance.status = Booking.StatusChoice.CANCELLED
-        instance.cancelled_by = self.context['request'].user
-        instance.cancelled_reason = validated_data.get('cancelled_reason', '')
-        instance.save(
-            update_fields = [
-                'status', 'cancelled_by', 'cancelled_reason', 'updated_at'
-            ]
+        return cancel_booking(
+            booking_id=instance.pk,
+            cancelled_by=self.context['request'].user,
+            cancelled_reason=validated_data.get('cancelled_reason', '')
         )
-        return instance

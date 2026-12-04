@@ -7,16 +7,27 @@ from django.db import transaction, IntegrityError
 from rest_framework.exceptions import ValidationError
 
 from apps.notifications.service import create_notification
+from apps.notifications.models import Notification
 
 
 STEP_MINUTES = config('STEP_MINUTES', cast=int)
+MIN_BOOKING_ADVANCE = timedelta(minutes=30)
+
+ALLOWED_TRANSITIONS = {
+    Booking.StatusChoice.CONFIRMED : [
+        Booking.StatusChoice.COMPLETED,
+        Booking.StatusChoice.NO_SHOW
+    ]
+}
 
 def get_available_slots(barber, service, date):
 
     if not barber.is_active or not service.is_active:
         return []
 
-    if date != timezone.localdate():
+    today = timezone.localdate()
+
+    if date < today or date > today + timedelta(days=7):
         return []
 
     if not BarberService.objects.filter(barber=barber, service=service).exists():
@@ -60,7 +71,7 @@ def get_available_slots(barber, service, date):
         slot_end = current + duration
         is_free = True
 
-        if current <= now:
+        if current < now + MIN_BOOKING_ADVANCE:
             is_free = False
 
         if is_free and break_start is not None:
@@ -110,11 +121,83 @@ def create_booking(barber, service, start_at, customer=None, guest_name='', gues
                 guest_name=guest_name,
                 guest_phone=guest_phone,
                 note=note,
-                status=Booking.StatusChoice.PENDING
+                status=Booking.StatusChoice.CONFIRMED
             )
 
-            create_notification(booking=booking)
+            create_notification(
+                booking=booking,
+                notification_type=Notification.NotificationType.BOOKING_CREATED,
+                recipient=booking.barber.user
+            )
     except IntegrityError:
         raise ValidationError('Bu vaqt band bo\'lib qoldi, boshqa vaqt tanlang')
     
     return booking
+
+def change_booking_status(booking_id, new_status):
+    with transaction.atomic():
+        booking = Booking.objects.select_for_update().get(pk=booking_id)
+        
+        current_status = booking.status
+        allowed_transition = ALLOWED_TRANSITIONS.get(current_status, [])
+
+        if new_status not in allowed_transition:
+            raise ValidationError(
+                'Status o\'zgartirishda xatolik'
+            )
+
+        finished = [
+            Booking.StatusChoice.COMPLETED,
+            Booking.StatusChoice.NO_SHOW
+        ]
+
+        if new_status in finished and booking.start_at > timezone.now():
+            raise ValidationError('Booking vaqti kelmagunicha bu holatni belgilab bo\'maydi.')
+
+        booking.status = new_status
+        booking.save(update_fields=['status', 'updated_at'])
+    
+        return booking
+
+def cancel_booking(booking_id, cancelled_by=None, cancelled_reason=''):
+    with transaction.atomic():
+        booking = Booking.objects.select_for_update().get(pk=booking_id)
+
+        current_status = booking.status
+
+        allowed_statuses_to_cancel = [
+            Booking.StatusChoice.PENDING,
+            Booking.StatusChoice.CONFIRMED
+        ]
+
+        if current_status not in allowed_statuses_to_cancel:
+            raise ValidationError('Bu bronni bekor qilish mumkin emas.')
+
+        if booking.start_at <= timezone.now():
+            raise ValidationError('Vaqti o\'tib ketgan bronni o\'zgartirib bo\'lmaydi')
+
+        booking.status = Booking.StatusChoice.CANCELLED
+        booking.cancelled_by = cancelled_by
+        booking.cancelled_reason = cancelled_reason
+        booking.save(update_fields=['status', 'updated_at', 'cancelled_by', 'cancelled_reason'])
+
+        created_notification = Notification.objects.filter(
+            booking=booking,
+            notification_type=Notification.NotificationType.BOOKING_CREATED,
+            status=Notification.Status.SENT   
+        ).exists()
+
+        if created_notification and cancelled_by == booking.customer:
+            create_notification(
+                booking=booking,
+                notification_type=Notification.NotificationType.BOOKING_CANCELLED,
+                recipient=booking.barber.user
+            )
+
+        Notification.objects.filter(
+            booking=booking,
+            notification_type=Notification.NotificationType.BOOKING_CREATED,
+            status=Notification.Status.PENDING
+        ).update(status=Notification.Status.CANCELLED)
+
+        return booking

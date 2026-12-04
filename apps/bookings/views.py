@@ -96,9 +96,14 @@ class BookingViewSet(
     def cancel(self, request, pk=None):
         booking = self.get_object()
 
-        serializer = self.get_serializer(booking, data=request.data)
+        serializer = self.get_serializer(booking, request.data)
         serializer.is_valid(raise_exception=True)
-        serializer.save()
+        
+        booking = serializer.save()
 
-        result = BookingSerializer(booking, context=self.get_serializer_context())
+        result = BookingSerializer(
+            booking,
+            context=self.get_serializer_context()
+        )
+
         return Response(result.data)
