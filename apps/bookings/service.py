@@ -163,41 +163,49 @@ def cancel_booking(booking_id, cancelled_by=None, cancelled_reason=''):
     with transaction.atomic():
         booking = Booking.objects.select_for_update().get(pk=booking_id)
 
-        current_status = booking.status
-
         allowed_statuses_to_cancel = [
             Booking.StatusChoice.PENDING,
-            Booking.StatusChoice.CONFIRMED
+            Booking.StatusChoice.CONFIRMED,
         ]
 
-        if current_status not in allowed_statuses_to_cancel:
-            raise ValidationError('Bu bronni bekor qilish mumkin emas.')
+        if booking.status not in allowed_statuses_to_cancel:
+            raise ValidationError('Bu bronni bekor qilish mumkinmas.')
 
-        if booking.start_at <= timezone.now():
+        if booking.start_at < timezone.now():
             raise ValidationError('Vaqti o\'tib ketgan bronni o\'zgartirib bo\'lmaydi')
 
         booking.status = Booking.StatusChoice.CANCELLED
         booking.cancelled_by = cancelled_by
         booking.cancelled_reason = cancelled_reason
-        booking.save(update_fields=['status', 'updated_at', 'cancelled_by', 'cancelled_reason'])
+        booking.save(
+            update_fields=['status', 'updated_at', 'cancelled_by', 'cancelled_reason']
+        )
 
-        created_notification = Notification.objects.filter(
-            booking=booking,
-            notification_type=Notification.NotificationType.BOOKING_CREATED,
-            status=Notification.Status.SENT   
-        ).exists()
-
-        if created_notification and cancelled_by == booking.customer:
-            create_notification(
+        created_notification = (
+            Notification.objects
+            .select_for_update()
+            .filter(
                 booking=booking,
-                notification_type=Notification.NotificationType.BOOKING_CANCELLED,
-                recipient=booking.barber.user
-            )
+                notification_type=Notification.NotificationType.BOOKING_CREATED
+            ).order_by('id')
+            .first()
+        )
 
-        Notification.objects.filter(
-            booking=booking,
-            notification_type=Notification.NotificationType.BOOKING_CREATED,
-            status=Notification.Status.PENDING
-        ).update(status=Notification.Status.CANCELLED)
+        if created_notification is not None:
+            if created_notification.status == Notification.Status.PENDING:
+                created_notification.status = Notification.Status.CANCELLED
+                created_notification.save(update_fields=['status'])
 
-        return booking
+            elif created_notification.status ==  Notification.Status.SENT:
+                cancelled_by_customer = (
+                    cancelled_by is not None
+                    and cancelled_by.pk == booking.customer_id
+                )
+                if cancelled_by_customer:
+                    create_notification(
+                        booking=booking,
+                        notification_type=Notification.NotificationType.BOOKING_CANCELLED,
+                        recipient=booking.barber.user,
+                    )
+
+    return booking

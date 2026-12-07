@@ -58,17 +58,24 @@ async def send_notification_handler(request):
     except TelegramForbiddenError:
         logger.warning('telegram_id=%s botni block qilgan', telegram_id)
         return web.json_response(
-            {'ok':False, 'detail':'Bot bloked by user'},
+            {'ok':False, 'detail':'Bot blocked by user'},
             status=403
         )
 
+    except TelegramBadRequest as error:
+        logger.warning('telegram_id=%s uchun noto\'g\'ri so\'rov: %s', telegram_id, error)
+        return web.json_response(
+            {'ok':False, 'detail':'Telegram rejected the request'},
+            status=400
+        )
+
     except TelegramAPIError as error:
-        logger.exception('telegram_id=%s uchun Telegram xatosi: %s', telegram_id, error)
+        logger.exception('telegram_id=%s uchun Telegram xatosi: %s', telegram_id. error)
         return web.json_response(
             {'ok':False, 'detail':'Telegram message could not be sent'},
             status=502
         )
-
+    
     return web.json_response({'ok':True})
 
 def create_app(bot: Bot):

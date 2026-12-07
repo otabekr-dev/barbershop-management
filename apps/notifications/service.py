@@ -17,6 +17,8 @@ User = get_user_model()
 TELEGRAM_BOT_USERNAME = config('TELEGRAM_BOT_USERNAME')
 TELEGRAM_BOT_SECRET = config('TELEGRAM_BOT_SECRET')
 BOT_API_URL = config('BOT_API_URL')
+WORKER_CONNECT_TIMEOUT=config('WORKER_CONNECT_TIMEOUT', cast=int)
+WORKER_READ_TIMEOUT=config('WORKER_READ_TIMEOUT', cast=int)
 
 logger = logging.getLogger(__name__)
 
@@ -185,6 +187,10 @@ def send_notification(notification):
 
     telegram_id = notification.recipient.telegram_id
     if not telegram_id:
+        logger.warning(
+            'Notification %s: recipient %s da telegram_id mavjud emas',
+            notification.pk, notification.recipient_id
+        )
         return SendResult.FAIL
 
     message = build_booking_message(notification)
@@ -193,19 +199,38 @@ def send_notification(notification):
     try:
         response = requests.post(
             BOT_API_URL,
-            json={"telegram_id":telegram_id, "message":message},
-            headers={'X-BOT-SECRET':secret},
-            timeout=60
+            json={'telegram_id':telegram_id, 'message':message},
+            headers={'X-BOT-SECRET': secret},
+            timeout=(WORKER_CONNECT_TIMEOUT, WORKER_READ_TIMEOUT)
         )
-    except requests.RequestException:
+    except requests.ConnectTimeout:
+        logger.warning('Notification %s: botga ulanib bo\'lmadi (connect timeout)', notification.pk)
+        return SendResult.RETRY
+    except requests.ReadTimeout:
+        logger.warning(
+            'Notification %s: bot javobi kelmadi (read timeout), xabar yetib borgan bo\'lishi mumkin',
+            notification.pk
+        )
+        return SendResult.RETRY
+    except requests.RequestException as error:
+        logger.warning('Notification %s: tarmoq xatosi: %s', notification.pk, error)
         return SendResult.RETRY
 
     if response.status_code == 200:
         return SendResult.OK
 
-    if response.status_code in (400, 401, 403):
-        if response.status_code == 401:
-            logger.error('Bot secret kaliti mos kelmayabdi')
+    body = response.text[:200]
+
+    if response.status_code in (400, 403):
+        logger.warning(
+            'Notification %s: bot %s qaytardi: %s',
+            notification.pk, response.status_code, body
+        )
         return SendResult.FAIL
+
+    logger.warning(
+        'Notification %s: bot %s qaytardi: %s',
+        notification.pk, response.status_code, body
+    )
 
     return SendResult.RETRY
