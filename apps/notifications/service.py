@@ -19,6 +19,7 @@ TELEGRAM_BOT_SECRET = config('TELEGRAM_BOT_SECRET')
 BOT_API_URL = config('BOT_API_URL')
 WORKER_CONNECT_TIMEOUT=config('WORKER_CONNECT_TIMEOUT', cast=int)
 WORKER_READ_TIMEOUT=config('WORKER_READ_TIMEOUT', cast=int)
+MAX_TEXT_LENGTH = 300
 
 logger = logging.getLogger(__name__)
 
@@ -135,6 +136,31 @@ def create_notification(booking, notification_type, recipient):
 
     return notification
 
+def get_canceller_label(booking):
+    user = booking.cancelled_by
+
+    if user is None:
+        return 'Tizim'
+
+    roles = User.Roles
+
+    role_names = {
+        roles.CUSTOMER: 'Mijoz',
+        roles.MANAGER: 'Manager',
+        roles.ADMIN: 'Admin',
+        roles.BARBER: 'Barber',
+    }
+
+    role_name = role_names.get(user.role, str(user.role))
+
+    if user.role == roles.CUSTOMER:
+        return role_name
+
+    full_name = f'{user.first_name} {getattr(user, "last_name", "")}'.strip()
+
+    if full_name:
+        return f'{role_name} ({full_name})'
+    return role_name
 
 def build_booking_message(notification):
     booking = notification.booking
@@ -146,37 +172,42 @@ def build_booking_message(notification):
         customer = booking.guest_name
         phone_number = booking.guest_phone
 
-
     service = booking.service.name
-    time = timezone.localtime(booking.start_at).strftime('%Y-%m-%d %H-%M')
+    time = timezone.localtime(booking.start_at).strftime('%Y-%m-%d %H:%M')
 
     if notification.notification_type == Notification.NotificationType.BOOKING_CREATED:
         message = (
-            '🆕Yangi bron\n'
-            f'Mijoz:{customer}\n'
-            f'Telefon:{phone_number}\n'
-            f'Xizmat:{service}\n'
-            f'Vaqt:{time}'
+            '🆕 Yangi bron\n'
+            f'Mijoz: {customer}\n'
+            f'Telefon: {phone_number}\n'
+            f'Xizmat: {service}\n'
+            f'Vaqt: {time}'
         )
+
     elif notification.notification_type == Notification.NotificationType.BOOKING_CANCELLED:
+        reason = (booking.cancelled_reason or '')[:MAX_TEXT_LENGTH] or "Ko'rsatilmagan"
+        canceller = get_canceller_label(booking)
+
         message = (
-            '❌Bron bekor qilindi!\n'
-            f'Mijoz:{customer}\n'
-            f'Telefon:{phone_number}\n'
-            f'Xizmat:{service}\n'
-            f'Vaqt:{time}\n'
-            f'Sabab:{booking.cancelled_reason or "Ko'rsatilmagan"}'
+            '❌ Bron bekor qilindi!\n'
+            f'Mijoz: {customer}\n'
+            f'Telefon: {phone_number}\n'
+            f'Xizmat: {service}\n'
+            f'Vaqt: {time}\n'
+            f'Bekor qilgan: {canceller}\n'
+            f'Sabab: {reason}'
         )
+
     else:
         message = (
-            f'Mijoz:{customer}\n'
-            f'Telefon:{phone_number}\n'
-            f'Xizmat:{service}\n'
-            f'Vaqt:{time}'
+            f'Mijoz: {customer}\n'
+            f'Telefon: {phone_number}\n'
+            f'Xizmat: {service}\n'
+            f'Vaqt: {time}'
         )
 
     if booking.note:
-        message += f'\nIzoh:{booking.note}'
+        message += f'\nIzoh: {booking.note[:MAX_TEXT_LENGTH]}'
 
     return message
 
@@ -220,6 +251,12 @@ def send_notification(notification):
         return SendResult.OK
 
     body = response.text[:200]
+
+    if response.status_code == 401:
+        logger.warning(
+            'Notification %s: bot secret kaliti mos emas. .env ni tekshir', notification.pk
+        )
+        return SendResult.FAIL
 
     if response.status_code in (400, 403):
         logger.warning(

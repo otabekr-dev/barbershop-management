@@ -20,7 +20,6 @@ class TsTzRange(Func):
 
 class Booking(models.Model):
     class StatusChoice(models.TextChoices):
-        PENDING = 'PENDING', 'Kutilmoqda'
         CONFIRMED = 'CONFIRMED', 'Tasdiqlandi'
         COMPLETED = 'COMPLETED', 'Bajarildi'
         CANCELLED = 'CANCELLED', 'Bekor qilindi'
@@ -60,8 +59,7 @@ class Booking(models.Model):
 
     status = models.CharField(
         max_length=20,
-        choices=StatusChoice.choices,
-        default=StatusChoice.PENDING,
+        choices=StatusChoice.choices
     )
     note = models.TextField(blank=True, default='')
 

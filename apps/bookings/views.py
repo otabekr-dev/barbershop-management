@@ -17,6 +17,7 @@ from core.permissions import IsAdmin, IsBarber, IsManager
 from .serializers import AvailableSlotsQuerySerializer, BookingSerializer, BookingCreateSerializer, BookingCancelSerializer, BookingStatusSerializer
 from .service import get_available_slots
 from .models import Booking
+from .throttles import BookingCreateThrottle
 
 User = get_user_model()
 
@@ -81,6 +82,11 @@ class BookingViewSet(
             return queryset.filter(barber__user=user)
         return queryset.filter(customer=user)
 
+    def get_throttles(self):
+        if self.action == 'create':
+            return [BookingCreateThrottle()]
+        return super().get_throttles()
+
     @action(detail=True, methods=['patch'], url_path='status')
     def change_status(self, request, pk=None):
         booking = self.get_object()
@@ -96,14 +102,10 @@ class BookingViewSet(
     def cancel(self, request, pk=None):
         booking = self.get_object()
 
-        serializer = self.get_serializer(booking, request.data)
+        serializer = BookingCancelSerializer(booking, data=request.data, context={'request':request})
         serializer.is_valid(raise_exception=True)
-        
-        booking = serializer.save()
+        cancelled = serializer.save()
 
-        result = BookingSerializer(
-            booking,
-            context=self.get_serializer_context()
-        )
-
+        result = BookingSerializer(cancelled, context=self.get_serializer_context())
         return Response(result.data)
+    

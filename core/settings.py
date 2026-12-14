@@ -139,6 +139,10 @@ REST_FRAMEWORK = {
         'rest_framework_simplejwt.authentication.JWTAuthentication',
     ),
     'DEFAULT_SCHEMA_CLASS': 'drf_spectacular.openapi.AutoSchema',
+    
+    'DEFAULT_THROTTLE_RATES': {
+        'booking_create': '20/hour',
+    },
 }
 
 AUTH_USER_MODEL = 'users.CustomUser'

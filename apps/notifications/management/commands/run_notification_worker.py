@@ -42,7 +42,7 @@ class Command(BaseCommand):
         with transaction.atomic():
             notification = (
                 Notification.objects.select_related(
-                    'booking', 'booking__customer', 'booking__service', 'recipient'
+                    'booking', 'booking__customer', 'booking__service', 'booking__cancelled_by', 'recipient'
                 ).select_for_update(skip_locked=True, of=('self', ))
                 .filter(
                     status=Notification.Status.PENDING,

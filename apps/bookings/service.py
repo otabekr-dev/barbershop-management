@@ -164,7 +164,6 @@ def cancel_booking(booking_id, cancelled_by=None, cancelled_reason=''):
         booking = Booking.objects.select_for_update().get(pk=booking_id)
 
         allowed_statuses_to_cancel = [
-            Booking.StatusChoice.PENDING,
             Booking.StatusChoice.CONFIRMED,
         ]
 
@@ -196,12 +195,12 @@ def cancel_booking(booking_id, cancelled_by=None, cancelled_reason=''):
                 created_notification.status = Notification.Status.CANCELLED
                 created_notification.save(update_fields=['status'])
 
-            elif created_notification.status ==  Notification.Status.SENT:
-                cancelled_by_customer = (
-                    cancelled_by is not None
-                    and cancelled_by.pk == booking.customer_id
+            elif created_notification.status == Notification.Status.SENT:
+                cancelled_by_not_barber = (
+                    cancelled_by is  None
+                    or cancelled_by.pk != booking.barber.user_id
                 )
-                if cancelled_by_customer:
+                if cancelled_by_not_barber:
                     create_notification(
                         booking=booking,
                         notification_type=Notification.NotificationType.BOOKING_CANCELLED,
