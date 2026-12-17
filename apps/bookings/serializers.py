@@ -1,3 +1,4 @@
+import logging
 from rest_framework import serializers
 from django.contrib.auth import get_user_model
 from django.utils import timezone
@@ -7,10 +8,13 @@ from .models import Booking
 from apps.service.models import Service
 from apps.barbers.models import BarberService
 from .service import create_booking, change_booking_status, cancel_booking
+from apps.notifications.service import create_booking_linking_token
 
 User = get_user_model()
 
 MIN_LEAD_MINUTES = 30 
+
+logger = logging.getLogger(__name__)
 
 ALLOWED_TRANSITIONS = {
     Booking.StatusChoice.CONFIRMED : [
@@ -120,7 +124,7 @@ class BookingCreateSerializer(serializers.ModelSerializer):
         else:
             customer = None
 
-        return create_booking(
+        booking = create_booking(
             barber=validated_data['barber'],
             service=validated_data['service'],
             start_at=validated_data['start_at'],
@@ -130,9 +134,19 @@ class BookingCreateSerializer(serializers.ModelSerializer):
             note=validated_data.get('note', '')
         )
 
-    def to_representation(self, instance):
-        return BookingSerializer(instance, context=self.context).data
+        try:
+            booking.telegram_link = create_booking_linking_token(booking)
+        except Exception:
+            logger.exception('Booking %s uchun telegram havolasi yaratilmadi', booking.pk)
+            booking.telegram_link = None
 
+        return booking
+
+    def to_representation(self, instance):
+        data = dict(BookingSerializer(instance, context=self.context).data)
+        data['telegram_link'] = getattr(instance, 'telegram_link', None)
+        return data
+    
 class BookingStatusSerializer(serializers.Serializer):
     status = serializers.ChoiceField(
         choices=[

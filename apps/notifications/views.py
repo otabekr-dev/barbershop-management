@@ -2,12 +2,12 @@ from rest_framework.views import APIView
 from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework import status
-from rest_framework.permissions import IsAuthenticated
+from rest_framework.permissions import IsAuthenticated, AllowAny
 from core.permissions import IsTelegramBot
 
 
-from .serializers import TelegramLinkTokenSerializer, TelegramLinkVerifySerializer
-from .service import create_telegram_link_token, verify_telegram_link_token
+from .serializers import TelegramLinkTokenSerializer, TelegramLinkVerifySerializer, CustomerLinkVerifySerializer
+from .service import create_telegram_link_token, verify_telegram_link_token, is_bot_secret_valid, verify_booking_link_token
 
 
 class TelegramLinkTokenView(APIView):
@@ -44,3 +44,21 @@ class TelegramVerifyView(APIView):
             },
             status=status.HTTP_200_OK
         )
+
+class CustomerLinkVerifyView(APIView):
+    authentication_classes = []
+    permission_classes = [AllowAny]
+
+    def post(self, request:Request)-> Response:
+        if not is_bot_secret_valid(request.headers.get('X-BOT-SECRET', '')):
+            return Response({'detail':'Invalid bot secret'}, status=status.HTTP_401_UNAUTHORIZED)
+
+        serializer = CustomerLinkVerifySerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        verify_booking_link_token(
+            raw_token=serializer.validated_data['token'],
+            telegram_id=serializer.validated_data['telegram_id']
+        )
+        return Response({'ok':True})
+    

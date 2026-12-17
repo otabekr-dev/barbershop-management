@@ -9,4 +9,7 @@ class TelegramLinkTokenSerializer(serializers.Serializer):
 class TelegramLinkVerifySerializer(serializers.Serializer):
     token = serializers.CharField()
     telegram_id = serializers.IntegerField(min_value=1)
-    
+
+class CustomerLinkVerifySerializer(serializers.Serializer):
+    token = serializers.CharField(max_length=100)
+    telegram_id = serializers.IntegerField()
