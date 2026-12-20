@@ -10,6 +10,7 @@ from django.db import transaction, models
 from decouple import config
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
+from apps.bookings.models import Booking
 from .models import TelegramLinkToken, Notification, BookingLinkToken, CustomerTelegram
 
 User = get_user_model()
@@ -23,6 +24,7 @@ LINK_TOKEN_HOURS = 24
 WORKER_CONNECT_TIMEOUT=config('WORKER_CONNECT_TIMEOUT', cast=int)
 WORKER_READ_TIMEOUT=config('WORKER_READ_TIMEOUT', cast=int)
 MAX_TEXT_LENGTH = 300
+REMINDED_HOURS = config('REMINDED_HOURS', default=2, cast=int)
 
 logger = logging.getLogger(__name__)
 
@@ -139,6 +141,47 @@ def create_notification(booking, notification_type, recipient=None, bot=Notifica
         scheduled_for=timezone.now()
     )
 
+def is_customer_linked(booking):
+    phone = get_booking_phone(booking)
+    if not phone:
+        return False
+    return CustomerTelegram.objects.filter(phone_number=phone)
+
+def schedule_reminder(booking):
+    """Bron vaqtidan REMINDED_HOURS oldin mijozga eslatma yozadi.
+    Mijoz hali ulanmagan bo'lsa ham yoziladi: u eslatma vaqtigacha ulanib olishi mumkin."""
+
+    remind_at = booking.start_at - timedelta(hours=REMINDED_HOURS)
+
+    if remind_at <= timezone.now():
+        return None
+
+    return Notification.objects.create(
+        recipient=None,
+        bot=Notification.Bot.CUSTOMER,
+        booking=booking,
+        notification_type=Notification.NotificationType.BOOKING_REMINDER,
+        schedule_reminder=remind_at
+    )
+
+def notify_customer_cancelled(booking):
+    """Xodim bekor qilganda mijozga xabar yozadi.
+    Mijoz o'zi bekor qilgan bo'lsa yoki ulanmagan bo'lsa yozmaydi."""
+
+    if booking.customer_id is not None and booking.cancelled_by_id == booking.customer_id:
+        return None
+
+    if not is_customer_linked(booking):
+        return None
+
+    return Notification.objects.create(
+        recipient=None,
+        bot=Notification.Bot.CUSTOMER,
+        booking=booking,
+        notification_type=Notification.NotificationType.BOOKING_CANCELLED,
+        scheduled_for=timezone.now()
+    )
+
 def get_canceller_label(booking):
     user = booking.cancelled_by
 
@@ -165,7 +208,38 @@ def get_canceller_label(booking):
         return f'{role_name} ({full_name})'
     return role_name
 
-def build_booking_message(notification):
+def build_customer_message(notification):
+    booking = notification.booking
+    service = notification.service
+    barber = notification.barber.user.first_name
+    time = timezone.localtime(booking.start_at).strftime('%Y-%m-%d %H:%M')
+
+    if notification.notification_type == Notification.NotificationType.BOOKING_REMINDER:
+        return (
+            '⏰ Eslatma! Sizning broningiz yaqinlashmoqda.\n'
+            f'Xizmat: {service}\n'
+            f'Sartarosh: {barber}\n'
+            f'Vaqt: {time}'
+        )
+
+    if notification.notification_type == Notification.NotificationType.BOOKING_CANCELLED:
+        reason = (booking.cancelled_reason or '')[:MAX_TEXT_LENGTH] or 'Kor\'rsatilmagan'
+        return (
+            '❌ Broningiz bekor qilindi.\n'
+            f'Xizmat:{service}\n'
+            f'Sartarosh:{barber}\n'
+            f'Vaqt:{time}\n'
+            f'Sabab:{reason}'
+        )
+
+    return (
+        f'Xizmat:{service}\n'
+        f'Sartarosh:{barber}\n'
+        f'Vaqt:{time}'
+    )
+
+
+def build_staff_message(notification):
     booking = notification.booking
 
     if booking.customer:
@@ -213,6 +287,11 @@ def build_booking_message(notification):
         message += f'\nIzoh: {booking.note[:MAX_TEXT_LENGTH]}'
 
     return message
+
+def build_booking_message(notification):
+    if notification.bot == Notification.Bot.CUSTOMER:
+        return (build_customer_message(notification))
+    return build_staff_message(notification)
 
 def normalize_phone(phone):
     if not phone:
@@ -263,10 +342,17 @@ def send_notification(notification):
     if notification.booking is None:
         logger.warning('Notification %s: booking yo\'q', notification.pk)
         return SendResult.FAIL
-
+    
+    if notification.notification_type == Notification.NotificationType.BOOKING_REMINDER:
+        if notification.booking.status != Booking.StatusChoice.CONFIRMED:
+            logger.warning('Notification %s: bron endi CONFIRMED emas, eslatma yuborilmadi', notification.pk)
+            return SendResult.FAIL
+        if notification.booking.start_at <= timezone.now():
+            logger.warning('Notification %s: bron vaqti o\'tib ketgan, eslatma yuborilmadi', notification.pk)
+            return SendResult.FAIL
+    
     telegram_id = get_target_telegram_id(notification)
     if not telegram_id:
-        
         logger.warning(
             'Notification %s (%s): telegram_id topilmadi',
             notification.pk, notification.bot

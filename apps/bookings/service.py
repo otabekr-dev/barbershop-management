@@ -6,7 +6,7 @@ from decouple import config
 from django.db import transaction, IntegrityError
 from rest_framework.exceptions import ValidationError
 
-from apps.notifications.service import create_notification
+from apps.notifications.service import create_notification, schedule_reminder, notify_customer_cancelled
 from apps.notifications.models import Notification
 
 
@@ -20,7 +20,7 @@ ALLOWED_TRANSITIONS = {
     ]
 }
 
-def get_available_slots(barber, service, date):
+def get_available_slots(barber, service, date, min_advance=MIN_BOOKING_ADVANCE):
 
     if not barber.is_active or not service.is_active:
         return []
@@ -41,7 +41,6 @@ def get_available_slots(barber, service, date):
     if not schedule:
         return []
 
-    
     day_start = timezone.make_aware(datetime.combine(date, schedule.start_time))
     day_end = timezone.make_aware(datetime.combine(date, schedule.end_time))
 
@@ -71,7 +70,7 @@ def get_available_slots(barber, service, date):
         slot_end = current + duration
         is_free = True
 
-        if current < now + MIN_BOOKING_ADVANCE:
+        if current < now + min_advance:
             is_free = False
 
         if is_free and break_start is not None:
@@ -89,49 +88,69 @@ def get_available_slots(barber, service, date):
 
         current += timedelta(minutes=STEP_MINUTES)
 
-    return result 
+    return result
 
 def create_booking(barber, service, start_at, customer=None, guest_name='', guest_phone='', note=''):
+    with transaction.atomic():
 
-    try:
-        with transaction.atomic():
-            barber = Barber.objects.select_for_update().get(pk=barber.pk)
-            date = timezone.localtime(start_at).date()
-            slots = get_available_slots(barber=barber, service=service, date=date)
+        locked_barber = Barber.objects.select_for_update().get(pk=barber.pk)
 
-            if start_at not in slots:
-                raise ValidationError('Bu vaqt band yoki mavjudmas')
+        booking_date = timezone.localtime(start_at).date()
 
-            barber_service = BarberService.objects.filter(barber=barber, service=service).first()
+        if customer is None:
+            advance = timedelta(0)
+        else:
+            advance = MIN_BOOKING_ADVANCE
 
-            if barber_service.custom_price is not None:
-                price = barber_service.custom_price
-            else:
-                price = service.price
+        slots = get_available_slots(locked_barber, service, booking_date, advance)
 
-            end_at  = start_at + service.duration
+        is_available = False
+        for slot in slots:
+            if slot == start_at:
+                is_available = True
+                break
 
+        if not is_available:
+            raise ValidationError('Bu vaqt band yoki sartarosh ishlamaydi.')
+
+        barber_service = BarberService.objects.filter(
+            barber=locked_barber, service=service
+        ).first()
+
+        if barber_service is None:
+            raise ValidationError('Bu sartaroshda bu xizmat mavjud emas.')
+
+        if barber_service.custom_price is not None:
+            price = barber_service.custom_price
+        else:
+            price = service.price
+
+        end_at = start_at + service.duration
+
+        try:
             booking = Booking.objects.create(
-                customer=customer,
-                barber=barber,
+                barber=locked_barber,
                 service=service,
-                price=price,
-                start_at=start_at,
-                end_at=end_at,
+                customer=customer,
                 guest_name=guest_name,
                 guest_phone=guest_phone,
+                start_at=start_at,
+                end_at=end_at,
+                price=price,
                 note=note,
-                status=Booking.StatusChoice.CONFIRMED
+                status=Booking.StatusChoice.CONFIRMED,
             )
+        except IntegrityError:
+            raise ValidationError("Bu vaqt band bo'lib qoldi, boshqa vaqt tanlang.")
 
-            create_notification(
-                booking=booking,
-                notification_type=Notification.NotificationType.BOOKING_CREATED,
-                recipient=booking.barber.user
-            )
-    except IntegrityError:
-        raise ValidationError('Bu vaqt band bo\'lib qoldi, boshqa vaqt tanlang')
-    
+        create_notification(
+            booking=booking,
+            notification_type=Notification.NotificationType.BOOKING_CREATED,
+            recipient=locked_barber.user,
+        )
+
+        schedule_reminder(booking)
+
     return booking
 
 def change_booking_status(booking_id, new_status):
@@ -159,52 +178,53 @@ def change_booking_status(booking_id, new_status):
     
         return booking
 
-def cancel_booking(booking_id, cancelled_by=None, cancelled_reason=''):
+def cancel_booking(booking_id, cancelled_by, cancelled_reason=''):
     with transaction.atomic():
-        booking = Booking.objects.select_for_update().get(pk=booking_id)
+        booking = (
+            Booking.objects
+            .select_for_update(of=('self',))
+            .select_related('barber__user', 'customer', 'service')
+            .get(pk=booking_id)
+        )
 
-        allowed_statuses_to_cancel = [
+        cancellable = [
+            Booking.StatusChoice.PENDING,
             Booking.StatusChoice.CONFIRMED,
         ]
+        if booking.status not in cancellable:
+            raise ValidationError('Bu bronni bekor qilib bo\'lmaydi.')
 
-        if booking.status not in allowed_statuses_to_cancel:
-            raise ValidationError('Bu bronni bekor qilish mumkinmas.')
+        if booking.start_at <= timezone.now():
+            raise ValidationError('Vaqti o\'tib ketgan bronni bekor qilib bo\'lmaydi.')
 
-        if booking.start_at < timezone.now():
-            raise ValidationError('Vaqti o\'tib ketgan bronni o\'zgartirib bo\'lmaydi')
+        barber_never_notified = Notification.objects.filter(
+            booking=booking,
+            bot=Notification.Bot.STAFF,
+            notification_type=Notification.NotificationType.BOOKING_CREATED,
+            status=Notification.Status.PENDING,
+        ).exists()
 
         booking.status = Booking.StatusChoice.CANCELLED
         booking.cancelled_by = cancelled_by
         booking.cancelled_reason = cancelled_reason
-        booking.save(
-            update_fields=['status', 'updated_at', 'cancelled_by', 'cancelled_reason']
-        )
+        booking.save(update_fields=[
+            'status', 'cancelled_by', 'cancelled_reason', 'updated_at'
+        ])
 
-        created_notification = (
-            Notification.objects
-            .select_for_update()
-            .filter(
+        Notification.objects.filter(
+            booking=booking,
+            status=Notification.Status.PENDING,
+        ).update(status=Notification.Status.CANCELLED)
+
+
+        barber_user = booking.barber.user
+        if cancelled_by.pk != barber_user.pk and not barber_never_notified:
+            create_notification(
                 booking=booking,
-                notification_type=Notification.NotificationType.BOOKING_CREATED
-            ).order_by('id')
-            .first()
-        )
+                notification_type=Notification.NotificationType.BOOKING_CANCELLED,
+                recipient=barber_user,
+            )
 
-        if created_notification is not None:
-            if created_notification.status == Notification.Status.PENDING:
-                created_notification.status = Notification.Status.CANCELLED
-                created_notification.save(update_fields=['status'])
-
-            elif created_notification.status == Notification.Status.SENT:
-                cancelled_by_not_barber = (
-                    cancelled_by is  None
-                    or cancelled_by.pk != booking.barber.user_id
-                )
-                if cancelled_by_not_barber:
-                    create_notification(
-                        booking=booking,
-                        notification_type=Notification.NotificationType.BOOKING_CANCELLED,
-                        recipient=booking.barber.user,
-                    )
+        notify_customer_cancelled(booking)
 
     return booking

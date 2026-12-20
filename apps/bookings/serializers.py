@@ -58,10 +58,10 @@ class BookingCreateSerializer(serializers.ModelSerializer):
     class Meta:
         model = Booking
         fields = ['barber', 'service', 'start_at', 'note', 'guest_name', 'guest_phone']
-        
+
     def validate_start_at(self, value):
-        if value <=timezone.now():
-            raise serializers.ValidationError('O\'tib ketgan vaqtga yozilib bo\'lmaydi')
+        if value <= timezone.now():
+            raise serializers.ValidationError("O'tib ketgan vaqtga yozilib bo'lmaydi")
         return value
 
     def validate_service(self, value):
@@ -75,14 +75,12 @@ class BookingCreateSerializer(serializers.ModelSerializer):
         if not value.is_active:
             raise serializers.ValidationError('Bu sartarosh hozir ishlamaydi')
 
-        
         if user.role == User.Roles.BARBER and value.user_id != user.id:
-            raise serializers.ValidationError('Siz faqat o\'zingizga yoza olasiz')
+            raise serializers.ValidationError("Siz faqat o'zingizga yoza olasiz")
 
-        
         if user.role == User.Roles.MANAGER and value.branch.manager_id != user.id:
             raise serializers.ValidationError(
-                'Siz faqat o\'z filialingiz sartaroshlariga yoza olasiz'
+                "Siz faqat o'z filialingiz sartaroshlariga yoza olasiz"
             )
 
         return value
@@ -92,21 +90,15 @@ class BookingCreateSerializer(serializers.ModelSerializer):
 
         pair_exists = BarberService.objects.filter(
             barber=attrs['barber'],
-            service=attrs['service']
+            service=attrs['service'],
         ).exists()
 
         if not pair_exists:
-            raise serializers.ValidationError('Bu sartaroshda bu xizmat mavjud emas.')
+            raise serializers.ValidationError('Bu sartaroshda bu xizmat mavjud emas')
 
         if user.role == User.Roles.CUSTOMER:
-            min_time = timezone.now() + timedelta(minutes=MIN_LEAD_MINUTES)
-            if attrs['start_at'] < min_time:
-                raise serializers.ValidationError(
-                    {'start_at':f'Kamida {MIN_LEAD_MINUTES} daqiqa oldin yozilish kerak'}
-                )
             attrs['guest_name'] = ''
             attrs['guest_phone'] = ''
-
         else:
             if not attrs.get('guest_name'):
                 raise serializers.ValidationError('Guest ismi majburiy')
@@ -114,7 +106,6 @@ class BookingCreateSerializer(serializers.ModelSerializer):
                 raise serializers.ValidationError('Guest telefoni majburiy')
 
         return attrs
-
 
     def create(self, validated_data):
         user = self.context['request'].user
