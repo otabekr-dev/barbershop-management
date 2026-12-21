@@ -72,12 +72,12 @@ class Notification(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
-        ordering = ['scheduled_for']
+        ordering = ['-scheduled_for']
         indexes = [models.Index(fields=['status', 'scheduled_for'])]
 
     def __str__(self):
         target = self.recipient if self.recipient_id else self.bot
-        return f'{self.notification_type} - {target}'
+        return f'{self.pk}.{self.notification_type} - {target}'
 
 class BookingLinkToken(models.Model):
     booking = models.ForeignKey(

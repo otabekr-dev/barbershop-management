@@ -210,8 +210,8 @@ def get_canceller_label(booking):
 
 def build_customer_message(notification):
     booking = notification.booking
-    service = notification.service
-    barber = notification.barber.user.first_name
+    service = notification.booking.service.name
+    barber = notification.booking.barber.user.first_name
     time = timezone.localtime(booking.start_at).strftime('%Y-%m-%d %H:%M')
 
     if notification.notification_type == Notification.NotificationType.BOOKING_REMINDER:

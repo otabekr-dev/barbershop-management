@@ -188,7 +188,6 @@ def cancel_booking(booking_id, cancelled_by, cancelled_reason=''):
         )
 
         cancellable = [
-            Booking.StatusChoice.PENDING,
             Booking.StatusChoice.CONFIRMED,
         ]
         if booking.status not in cancellable:
